@@ -146,6 +146,7 @@ class Voice(commands.Cog):
 
     @slash_command(name = "vc", description = "OpenTtSを実行します。")
     async def vc(self, ctx):
+        await ctx.defer()
         voice = discord.utils.get(self.bot.voice_clients, guild = ctx.guild)
         if voice is None:
             await self.vc_connect(ctx)

@@ -3,7 +3,6 @@ from discord.commands import slash_command
 from discord.ui import View, Button, Select
 import discord
 
-# Local Modules
 from modules.voice_endpoints import voicevox_data, get_voicevox_speaker, coeiroink_data, get_coeiroink_speaker, ojtalk_data
 from modules.user import UserManager
 
@@ -13,16 +12,31 @@ class UserSettings(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @slash_command(name = "menu", description = "音声設定を変更できます。")
+    async def get_readable_voice_name(self, voice_id: str) -> str:
+        if voice_id == "gTTS:0": return "gTTS (Google)"
+        
+        try:
+            if voice_id.startswith("voicevox:"):
+                return f"VOICEVOX: {await get_voicevox_speaker(voice_id.split(':')[1])}"
+            elif voice_id.startswith("coeiroink:"):
+                return f"COEIROINK: {await get_coeiroink_speaker(voice_id.split(':')[1])}"
+            elif voice_id.startswith("ojtalk:"):
+                return f"Open JTalk: {voice_id.split(':')[1]}"
+        except:
+            pass
+        return voice_id
+
+    @slash_command(name="menu", description="音声設定を変更できます。")
     async def menu(self, ctx):
-        await ctx.defer(ephemeral = True)
+        await ctx.defer(ephemeral=True)
 
         current_voice = um.voice_value(ctx.author.id)
+        readable_name = await self.get_readable_voice_name(current_voice)
 
         e = discord.Embed(
-            title = "音声設定",
-            description = f"現在使用している音声： {current_voice}\n使用したい音声を選択してください：",
-            color = 0x3bd37b
+            title="音声設定",
+            description=f"現在使用している音声: **{readable_name}**\n使用したい音声を選択してください：",
+            color=0x3bd37b
         )
         v = View()
         opt = [

@@ -24,10 +24,8 @@ class GuildManager():
 
         cur.execute("SELECT settings FROM guild_settings WHERE guild_id = ?", (guild_id,))
         row = cur.fetchone()
-        if row:
-            return True
-        else:
-            return False
+        conn.close()
+        return True if row else False
 
     def setting_value(self, guild_id: int) -> dict:
         conn = sqlite3.connect("./guilds.db")
@@ -35,24 +33,28 @@ class GuildManager():
 
         cur.execute("SELECT settings FROM guild_settings WHERE guild_id = ?", (guild_id,))
         row = cur.fetchone()
+        conn.close()
+        
         if row:
-            settings = json.loads(row[0])
+            return json.loads(row[0])
         else:
-            settings = self.default_dict
+            return self.default_dict
 
-        return settings
-
-    def read(self, guild_id: int) -> str:
+    def write(self, guild_id: int, settings: dict):
         conn = sqlite3.connect("./guilds.db")
         cur = conn.cursor()
+        json_data = json.dumps(settings)
+        cur.execute("""
+            INSERT INTO guild_settings (guild_id, settings)
+            VALUES (?, ?)
+            ON CONFLICT(guild_id) DO UPDATE SET settings = excluded.settings
+        """, (guild_id, json_data))
+        conn.commit()
+        conn.close()
+        return True
 
-        cur.execute("SELECT settings FROM guild_settings WHERE guild_id = ?", (guild_id,))
-        row = cur.fetchone()
-        if row:
-            settings = json.loads(row[0])
-        else:
-            settings = self.default_dict
-
+    def read(self, guild_id: int) -> str:
+        settings = self.setting_value(guild_id)
         value_text = ""
         for key in settings:
             match key:
