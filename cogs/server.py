@@ -46,8 +46,9 @@ class ServerSettings(commands.Cog):
 
     @slash_command(name="setting", description="サーバーの設定を変更できます。")
     async def server_settings(self, ctx):
-        e = discord.Embed(title="サーバー設定", description=self.gm.read(ctx.guild.id))
+        e = discord.Embed(title="サーバー設定", description=SettingView(ctx.guild.id).gm.read(ctx.guild.id))
         view = SettingView(ctx.guild.id)
+        e = discord.Embed(title="サーバー設定", description=view.gm.read(ctx.guild.id))
         await ctx.respond(embed=e, view=view)
 
 def setup(bot):

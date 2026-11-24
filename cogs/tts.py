@@ -40,8 +40,23 @@ class TextToSpeach(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.error_channel = int(os.getenv("ERROR_CHANNEL"))
-        self.messages = defaultdict(dict)
+        self.messages = defaultdict(list)
         self.reading = defaultdict(dict)
+
+    def _build_voice_state_message(self, member: discord.Member, joined: bool, guild_settings: dict):
+        if guild_settings.get('vc_nickname', True) == True:
+            name = member.display_name
+        else:
+            name = member.name
+
+        action = "接続しました" if joined else "切断しました"
+        return MessageData(
+            content = f"{name}が{action}",
+            author = member,
+            channel = member.guild.system_channel,
+            attachments = [],
+            guild = member.guild
+        )
 
     async def tts(self, guild: discord.Guild):
         voice = discord.utils.get(self.bot.voice_clients, guild = guild)
@@ -391,6 +406,33 @@ class TextToSpeach(commands.Cog):
             )
 
             await self.tts(message.guild)
+
+    @commands.Cog.listener()
+    async def on_voice_state_update(self, member, before, after):
+        if member.id == self.bot.user.id: return
+
+        voice = discord.utils.get(self.bot.voice_clients, guild = member.guild)
+        if voice is None or voice.channel is None: return
+
+        joined = after.channel is not None and after.channel.id == voice.channel.id and (before.channel is None or before.channel.id != voice.channel.id)
+        left = before.channel is not None and before.channel.id == voice.channel.id and (after.channel is None or after.channel.id != voice.channel.id)
+
+        if not joined and not left:
+            return
+
+        gm = GuildManager()
+        guild_settings = gm.setting_value(member.guild.id)
+        if guild_settings.get('read_user_join_leave', False) != True:
+            return
+
+        message = self._build_voice_state_message(member, joined, guild_settings)
+
+        while voice.is_playing():
+            await asyncio.sleep(.5)
+
+        voice.stop()
+        self.messages[str(member.guild.id)].insert(0, message)
+        await self.tts(member.guild)
 
 def setup(bot):
     bot.add_cog(TextToSpeach(bot))
