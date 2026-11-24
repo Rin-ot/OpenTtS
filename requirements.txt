@@ -1,9 +1,5 @@
-traceback
-discord.py
-py-cord
 py-cord[voice]
-requests
-dotenv
-asyncio
-collections
-json
+python-dotenv
+gTTS
+aiohttp
+aioconsole

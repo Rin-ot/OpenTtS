@@ -1,20 +1,9 @@
-import requests, json, traceback
+"""COEIROINK の styleId -> speakerUuid 変換（互換ラッパ）。
 
-with open(f"./tts_uri.json", "r") as f:
-    URIS = json.load(f)
-    f.close()
+実体は modules/tts_api.py（話者一覧はキャッシュされる）。
+"""
+from modules import tts_api
 
-BASE_URI = URIS['COEIROINK']
 
 async def convert_speaker_id_to_uuid(speaker_id: int) -> str:
-    url = f"{BASE_URI}/v1/speakers_path_variant"
-    response = requests.get(url)
-
-    if response.status_code == 200:
-        data = response.json()
-        for speaker in data:
-            for style in speaker['styles']:
-                if style['styleId'] == speaker_id:
-                    return speaker['speakerUuid']
-    else:
-        raise Exception(f"Error: {traceback.format_exc()}")
+    return await tts_api.coeiroink_uuid(int(speaker_id))

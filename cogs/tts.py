@@ -1,33 +1,35 @@
 from discord.ext import commands
-import discord, json, os, re, asyncio, traceback, requests, subprocess
+import discord, json, os, re, asyncio, traceback
+from collections import deque
+
 from gtts import gTTS
-from collections import defaultdict
-
 from dotenv import load_dotenv
-load_dotenv()
-prefix = os.getenv("PREFIX")
 
-with open(f"./tts_uri.json", "r") as f:
-    URIS = json.load(f)
-    f.close()
-
-VOICEVOX_URI = URIS['VOICEVOX']
-COEIROINK_URI = URIS['COEIROINK']
-
-# Local Module
+from modules import tts_api
 from modules.guild import GuildManager
 from modules.user import UserManager
 from modules.errors import play_error
-from modules.sound_ex import convert_mp3_to_wav
 from modules.channels import ChannelManager
-from modules.coeiroink import convert_speaker_id_to_uuid
 
-class MessageData():
-    def __init__(self, 
-                    content: str, 
-                    author: discord.User, 
-                    channel: discord.TextChannel, 
-                    attachments: list, 
+load_dotenv()
+prefix = os.getenv("PREFIX")
+
+_URL_RE = re.compile(r"https?://[\w/:%#\$&\?\(\)~\.=\+\-]+")
+_CODEBLOCK_RE = re.compile(r"```.*?```|`.*?`", flags=re.DOTALL)
+_USER_MENTION_RE = re.compile(r"<@!?(\d+)>")
+_ROLE_MENTION_RE = re.compile(r"<@&(\d+)>")
+_SPOILER_RE = re.compile(r"\|{2}.+?\|{2}")
+_CHANNEL_MENTION_RE = re.compile(r"<#?(\d+)>")
+_EMOJI_RE = re.compile(r"<a?:([a-zA-Z0-9_]+):\d+>")
+_TRAILING_W_RE = re.compile(r"[wWｗ]+$")
+
+
+class MessageData:
+    def __init__(self,
+                    content: str,
+                    author: discord.User,
+                    channel: discord.TextChannel,
+                    attachments: list,
                     guild: discord.Guild
                 ):
         self.content = content
@@ -36,329 +38,274 @@ class MessageData():
         self.attachments = attachments
         self.guild = guild
 
+
+class _GuildQueue:
+    """サーバごとの読み上げキュー。先頭への割り込み（入退室通知）にも対応。"""
+
+    def __init__(self):
+        self._items = deque()
+        self._event = asyncio.Event()
+
+    def put(self, item):
+        self._items.append(item)
+        self._event.set()
+
+    def put_front(self, item):
+        self._items.appendleft(item)
+        self._event.set()
+
+    async def get(self):
+        while True:
+            if self._items:
+                return self._items.popleft()
+            self._event.clear()
+            if self._items:
+                continue
+            await self._event.wait()
+
+
+def _write_bytes(path: str, data: bytes):
+    with open(path, "wb") as f:
+        f.write(data)
+
+
 class TextToSpeach(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.error_channel = int(os.getenv("ERROR_CHANNEL"))
-        self.messages = defaultdict(list)
-        self.reading = defaultdict(dict)
+        self.gm = GuildManager()
+        self.um = UserManager()
+        self.cm = ChannelManager()
+        self.reading = {}
+        self._queues: dict[str, _GuildQueue] = {}
+        self._workers: dict[str, asyncio.Task] = {}
+        self._dict_cache: dict[str, tuple[float, dict]] = {}
 
-    def _build_voice_state_message(self, member: discord.Member, joined: bool, guild_settings: dict):
-        if guild_settings.get('vc_nickname', True) == True:
-            name = member.display_name
+    # ----- エラー通知 -----
+
+    async def _report_error(self, embed: discord.Embed):
+        if self.error_channel is None:
+            return
+        channel = self.bot.get_channel(self.error_channel)
+        if channel is not None:
+            await channel.send(embed=embed)
+
+    # ----- キューとワーカー（サーバごとに1本だけ） -----
+
+    def _enqueue(self, guild: discord.Guild, message: MessageData, front: bool = False):
+        key = str(guild.id)
+        queue = self._queues.get(key)
+        if queue is None:
+            queue = self._queues[key] = _GuildQueue()
+
+        if front:
+            queue.put_front(message)
         else:
-            name = member.name
+            queue.put(message)
 
-        action = "接続しました" if joined else "切断しました"
-        return MessageData(
-            content = f"{name}が{action}",
-            author = member,
-            channel = member.guild.system_channel,
-            attachments = [],
-            guild = member.guild
+        worker = self._workers.get(key)
+        if worker is None or worker.done():
+            self._workers[key] = asyncio.create_task(self._worker(guild))
+
+    async def _worker(self, guild: discord.Guild):
+        queue = self._queues[str(guild.id)]
+        while True:
+            message = await queue.get()
+            try:
+                await self._process(guild, message)
+            except Exception:
+                e = await play_error(message, f"Exception: {traceback.format_exc()}")
+                await self._report_error(e)
+
+    async def _process(self, guild: discord.Guild, message: MessageData):
+        voice = discord.utils.get(self.bot.voice_clients, guild=guild)
+        if voice is None or voice.channel is None:
+            return
+
+        guild_settings = self.gm.setting_value(guild.id)
+        vc_only_user = guild_settings.get("vc_only_user", False)
+
+        if message.content == "" and len(message.attachments) == 0:
+            return
+        if vc_only_user is True and message.author not in voice.channel.members and type(message) != MessageData:
+            return
+
+        self.reading[str(guild.id)] = message
+
+        content = await self._clean_content(message, guild_settings)
+
+        if len(message.attachments) != 0 and guild_settings.get('vc_attachments', True) is True:
+            content = content + "、ファイルが送信されました"
+
+        user_voice = self.um.voice_value(message.author.id)
+        sound_path = await self.read_text(content, user_voice, guild.id)
+
+        if isinstance(sound_path, discord.Embed):
+            await self._report_error(sound_path)
+            self.reading[str(guild.id)] = {}
+            return
+
+        # 再生終了を after コールバックで待つ（以前は0.5秒ポーリングだった）
+        done = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def _after(error):
+            loop.call_soon_threadsafe(done.set)
+
+        voice.play(
+            discord.FFmpegPCMAudio(sound_path, options="-loglevel error"),
+            after=_after,
         )
+        await done.wait()
 
-    async def tts(self, guild: discord.Guild):
-        voice = discord.utils.get(self.bot.voice_clients, guild = guild)
-        gm = GuildManager()
-        um = UserManager()
+        self.reading[str(guild.id)] = {}
 
-        while len(self.messages[str(guild.id)]) != 0:
-            if voice.is_playing():
-                await asyncio.sleep(.5)
+    # ----- テキスト整形 -----
 
-            else:
+    def _guild_dict(self, guild_id: int) -> dict:
+        path = f"./dict/{guild_id}.json"
+        try:
+            mtime = os.stat(path).st_mtime
+        except OSError:
+            return {}
+        cached = self._dict_cache.get(str(guild_id))
+        if cached is not None and cached[0] == mtime:
+            return cached[1]
+        with open(path, "r") as f:
+            words = json.load(f)
+        self._dict_cache[str(guild_id)] = (mtime, words)
+        return words
+
+    async def _clean_content(self, message: MessageData, guild_settings: dict) -> str:
+        content = message.content
+
+        for url in _URL_RE.findall(content):
+            content = content.replace(url, "URL")
+
+        content = _CODEBLOCK_RE.sub('コードブロック', content)
+        content = content.replace("～", "ー").replace("〜", "ー")
+        content = content.replace("^", "").replace("＾", "")
+        content = content.replace("\n", "、")
+
+        for user_id in _USER_MENTION_RE.findall(content):
+            member = message.guild.get_member(int(user_id))
+            if member is None:
                 try:
-                    message = self.messages[str(guild.id)].pop(0)
-                    self.reading[str(guild.id)] = message
+                    member = await message.guild.fetch_member(int(user_id))
+                except discord.DiscordException:
+                    member = None
+            if member is None:
+                user_name = "、ユーザー、"
+            elif guild_settings.get('vc_nickname', True) is True:
+                user_name = f"、{member.display_name}、"
+            else:
+                user_name = f"、{member.name}、"
+            content = re.sub(rf"<@!?{user_id}>", user_name, content)
 
-                except discord.ClientException:
-                    e = await play_error(message, f"ClientException: {traceback.format_exc()}")
-                    if self.error_channel is not None:
-                        channel = self.bot.get_channel(self.error_channel)
-                        await self.error_channel.send(embed = e)
-                    continue
+        for role_id in _ROLE_MENTION_RE.findall(content):
+            role = message.guild.get_role(int(role_id))
+            if role is None:
+                continue
+            content = content.replace(f"<@&{role_id}>", f"、{role.name}、")
 
-                except:
-                    e = await play_error(message, f"Exception: {traceback.format_exc()}")
-                    if self.error_channel is not None:
-                        channel = self.bot.get_channel(self.error_channel)
-                        await self.error_channel.send(embed = e)
-                    continue
+        content = _SPOILER_RE.sub('伏せ字', content)
 
-                guild_settings = gm.setting_value(guild.id)
-                if "vc_only_user" in guild_settings:
-                    vc_only_user = guild_settings['vc_only_user']
-                else:
-                    vc_only_user = False
+        for channel_id in _CHANNEL_MENTION_RE.findall(content):
+            channel = message.guild.get_channel(int(channel_id))
+            if channel is None:
+                try:
+                    channel = await message.guild.fetch_channel(int(channel_id))
+                except discord.DiscordException:
+                    channel = None
+            if channel is None:
+                continue
+            content = re.sub(rf"<#?{channel_id}>", f"、{channel.name}、", content)
 
-                if message.content == "" and len(message.attachments) == 0:
-                    return
-                elif vc_only_user == True and message.author not in voice.channel.members and type(message) != MessageData:
-                    return
+        m = _TRAILING_W_RE.search(content)
+        if m:
+            content = content[:m.start()] + ("、ワラワラ " if len(m.group()) >= 2 else "、ワラ ")
 
-                else:
-                    up = r"https?://[\w/:%#\$&\?\(\)~\.=\+\-]+"
-                    url_list = re.findall(up, message.content)
-                    for url in url_list:
-                        message.content = message.content.replace(url, "URL")
+        words = self._guild_dict(message.guild.id)
+        for word, reading in words.items():
+            if word in content:
+                content = content.replace(word, reading)
 
-                    message.content = re.sub('```.*?```|`.*?`', 'コードブロック', message.content, flags = re.DOTALL)
+        content = _EMOJI_RE.sub(lambda mo: f"、{mo.group(1).replace('_', ' ')}、", content)
 
-                    if "～" in message.content:
-                        message.content = message.content.replace("～", "ー")
+        if len(content) > 100:
+            content = content[:100] + "以下略"
 
-                    if "〜" in message.content:
-                        message.content = message.content.replace("〜", "ー")
+        return content
 
-                    if "^" in message.content:
-                        message.content = message.content.replace("^", "")
-
-                    if "＾" in message.content:
-                        message.content = message.content.replace("＾", "")
-
-                    if "\n" in message.content:
-                        message.content = message.content.replace("\n", "、")
-
-                    pattern = r'<@!?(\d+)>'
-                    match = re.findall(pattern, message.content)
-                    for user_id in match:
-                        user = await message.guild.fetch_member(user_id)
-                        
-                        if guild_settings.get('vc_nickname', True) == True:
-                            user_name = f'、{user.display_name}、'
-                        
-                        else:
-                            user_name = f"、{user.name}、"
-
-                        message.content = re.sub(rf'<@!?{user_id}>', user_name, message.content)
-
-                    pattern = r'<@&(\d+)>'
-                    match = re.findall(pattern, message.content)
-                    for role_id in match:
-                        role = message.guild.get_role(int(role_id))
-                        role_name = f'、{role.name}、'
-                        message.content = re.sub(f'<@&{role_id}>', role_name, message.content)
-
-                    pattern = r'\|{2}.+?\|{2}'
-                    message.content = re.sub(pattern, '伏せ字', message.content)
-
-                    pattern = r'<#?(\d+)>'
-                    match = re.findall(pattern, message.content)
-                    for channel_id in match:
-                        channel = await message.guild.fetch_channel(channel_id)
-                        channel_name = f'、{channel.name}、'
-                        message.content = re.sub(rf'<#?{channel_id}>', channel_name, message.content)
-
-                    _v = False
-                    _p = ""
-                    if message.content[-1:] == 'w' or message.content[-1:] == 'W' or message.content[-1:] == 'ｗ' or message.content[-1:] == 'W':
-                        while message.content[-2:-1] == 'w' or message.content[-2:-1] == 'W' or message.content[-2:-1] == 'ｗ' or message.content[-2:-1] == 'W':
-                            if _v:
-                                message.content = message.content[:-1]
-                            else:
-                                _p = f"ワラ"
-                                _v = True
-                        message.content = message.content[:-1] + f'、ワラ{_p} '
-
-                    if os.path.isfile(f"./dict/{message.guild.id}.json") is True:
-                        with open(f"./dict/{message.guild.id}.json", "r") as f:
-                            words = json.load(f)
-                            f.close()
-                        for w in list(words.keys()):
-                            if w in message.content:
-                                message.content = message.content.replace(w, words[w])
-
-                    pattern = r'<:([a-zA-Z0-9_]+):\d+>'
-                    match = re.findall(pattern, message.content)
-                    for emoji_name in match:
-                        emoji_read_name = emoji_name.replace('_', ' ')
-                        message.content = re.sub(rf'<:{emoji_name}:\d+>', f'、{emoji_read_name}、', message.content)
-                    pattern = r'<a:([a-zA-Z0-9_]+):\d+>'
-                    match = re.findall(pattern, message.content)
-                    for emoji_name in match:
-                        emoji_read_name = emoji_name.replace('_', ' ')
-                        message.content = re.sub(rf'<:{emoji_name}:\d+>', f'、{emoji_read_name}、', message.content)
-
-                    if len(message.content) > 100:
-                        message.content = message.content[:100] + "以下略"
-
-                    if len(message.attachments) != 0 and guild_settings.get('vc_attachments', True) == True:
-                        message.content = message.content + "、ファイルが送信されました"
-
-                    user_voice = um.voice_value(message.author.id)
-                    sound_path = await self.read_text(message.content, user_voice, message.guild.id)
-
-                    if type(sound_path) == discord.Embed:
-                        if self.error_channel is not None:
-                            channel = self.bot.get_channel(self.error_channel)
-                            await channel.send(embed = sound_path)
-                        continue
-
-                    audio = discord.FFmpegPCMAudio(sound_path, options = "-loglevel error")
-                    voice.play(audio)
-                    voice.source = discord.PCMVolumeTransformer(voice.source)
-                    voice.source.volume = 1
-
-                    self.reading[str(guild.id)] = {}
-
-                    # --- Logs ---
+    # ----- 音声合成 -----
 
     async def read_text(self, text: str, voice: str, guild_id: int):
         if voice == "gTTS:0":
             try:
-                tts = gTTS(text, lang = 'ja', slow = False)
-                tts.save(f"./tts/{guild_id}.mp3")
-                sound_path = convert_mp3_to_wav(f"./tts/{guild_id}.mp3")
-                return sound_path
+                def _generate():
+                    tts = gTTS(text, lang='ja', slow=False)
+                    path = f"./tts/{guild_id}.mp3"
+                    tts.save(path)
+                    return path
+
+                return await asyncio.to_thread(_generate)
             except Exception as exc:
-                e = discord.Embed(
-                    title = "読み上げエラー",
-                    description = f"gTTSでの音声合成中にエラーが発生しました： ```py\n{exc}```",
-                    color = discord.Color.red()
+                return discord.Embed(
+                    title="読み上げエラー",
+                    description=f"gTTSでの音声合成中にエラーが発生しました： ```py\n{exc}```",
+                    color=discord.Color.red()
                 )
-                return e
 
         elif voice.startswith("voicevox:"):
-            speaker_id = voice[len(f"voicevox:"):]
+            speaker_id = voice[len("voicevox:"):]
+            try:
+                data = await tts_api.voicevox_synthesize(text, speaker_id)
+            except tts_api.TtsApiError as e:
+                embed = discord.Embed(
+                    title="読み上げエラー",
+                    description=f"音声合成中にエラーが発生しました： {e.status}",
+                    color=discord.Color.red()
+                )
+                embed.add_field(name="エラー", value=f"```py\n{e.body}```", inline=False)
+                embed.add_field(name="音声ID", value=f"{speaker_id}", inline=False)
+                embed.add_field(name="メッセージ内容", value=f"{text}", inline=False)
+                embed.set_footer(text="Error: VOICEVOX")
+                return embed
 
-            header = {
-                "Content-Type": "application/json"
-            }
-            audio_query = requests.post(url = f"{VOICEVOX_URI}/audio_query?text={text}&speaker={speaker_id}", 
-                                        headers = header)
-            if audio_query.status_code != 200: 
-                e = discord.Embed(
-                    title = "読み上げエラー", 
-                    description = f"Audio Queryの取得中にエラーが発生しました： {audio_query.status_code}", 
-                    color = discord.Color.red()
-                )
-                e.add_field(
-                    name = f"エラー", 
-                    value = f"```py\n{audio_query.text}```",
-                    inline = False
-                )
-                e.add_field(
-                    name = f"音声ID", 
-                    value = f"{speaker_id}",
-                    inline = False
-                )
-                e.add_field(
-                    name = f"メッセージ内容", 
-                    value = f"{text}",
-                    inline = False
-                )
-                e.set_footer(
-                    text = f"Error: VOICEVOX"
-                )
-                return e
-
-            else: aq = audio_query.json()
-
-            synthesis = requests.post(url = f"{VOICEVOX_URI}/synthesis?speaker={speaker_id}", 
-                                        headers = header, json = aq)
-            if synthesis.status_code != 200: 
-                e = discord.Embed(
-                    title = "読み上げエラー", 
-                    description = f"Synthesisの作成中にエラーが発生しました： {audio_query.status_code}", 
-                    color = discord.Color.red()
-                )
-                e.add_field(
-                    name = f"エラー", 
-                    value = f"```py\n{audio_query.text}```",
-                    inline = False
-                )
-                e.add_field(
-                    name = f"音声ID", 
-                    value = f"{speaker_id}",
-                    inline = False
-                )
-                e.add_field(
-                    name = f"メッセージ内容", 
-                    value = f"{text}",
-                    inline = False
-                )
-                e.set_footer(
-                    text = f"Error: VOICEVOX"
-                )
-                return e
-            else: 
-                with open(f"./tts/{guild_id}.wav", "wb") as f:
-                    f.write(synthesis.content)
-                    f.close()
-
-            return f"./tts/{guild_id}.wav"
+            path = f"./tts/{guild_id}.wav"
+            await asyncio.to_thread(_write_bytes, path, data)
+            return path
 
         elif voice.startswith("coeiroink:"):
-            speaker_id = voice[len(f"coeiroink:"):]
-
+            speaker_id = voice[len("coeiroink:"):]
             try:
-                speaker_uuid = await convert_speaker_id_to_uuid(int(speaker_id))
-            except:
-                e = discord.Embed(
-                    title = "読み上げエラー",
-                    description = f"Speaker IDの変換中にエラーが発生しました： ```py\n{traceback.format_exc()}```",
-                    color = discord.Color.red()
+                data = await tts_api.coeiroink_synthesize(text, int(speaker_id))
+            except LookupError:
+                return discord.Embed(
+                    title="読み上げエラー",
+                    description="Speaker IDの変換中にエラーが発生しました（話者が見つかりません）",
+                    color=discord.Color.red()
                 )
-                return e
+            except tts_api.TtsApiError as e:
+                embed = discord.Embed(
+                    title="読み上げエラー",
+                    description=f"音声合成中にエラーが発生しました： {e.status}",
+                    color=discord.Color.red()
+                )
+                embed.add_field(name="エラー", value=f"```py\n{e.body}```", inline=False)
+                embed.add_field(name="音声ID", value=f"{speaker_id}", inline=False)
+                embed.add_field(name="メッセージ内容", value=f"{text}", inline=False)
+                embed.set_footer(text="Error: COEIROINK")
+                return embed
 
-            query = {
-                "speakerUuid": speaker_uuid,
-                "styleId": int(speaker_id),
-                "text": text,
-                "speedScale": 1.0,
-                "volumeScale": 1.0,
-                "prosodyDetail": [],
-                "pitchScale": 0.0,
-                "intonationScale": 1.0,
-                "prePhonemeLength": 0.1,
-                "postPhonemeLength": 0.5,
-                "outputSamplingRate": 24000,
-            }
-
-            response = requests.post(
-                url = f"{COEIROINK_URI}/v1/synthesis",
-                headers={"Content-Type": "application/json"},
-                data=json.dumps(query),
-            )
-
-            if response.status_code != 200: 
-                e = discord.Embed(
-                    title = "読み上げエラー",
-                    description = f"音声合成中にエラーが発生しました： {response.status_code}",
-                    color = discord.Color.red()
-                )
-                e.add_field(
-                    name = f"エラー",
-                    value = f"```py\n{response.text}```",
-                    inline = False
-                )
-                e.add_field(
-                    name = f"音声ID",
-                    value = f"{speaker_id}",
-                    inline = False
-                )
-                e.add_field(
-                    name = f"メッセージ内容",
-                    value = f"{text}",
-                    inline = False
-                )
-                e.set_footer(
-                    text = f"Error: COEIROINK"
-                )
-                return e
-            else:
-                with open(f"./tts/{guild_id}.wav", "wb") as f:
-                    f.write(response.content)
-                    f.close()
-
-                return f"./tts/{guild_id}.wav"
+            path = f"./tts/{guild_id}.wav"
+            await asyncio.to_thread(_write_bytes, path, data)
+            return path
 
         elif voice.startswith("ojtalk:"):
-            name = voice[len(f"ojtalk:"):]
+            name = voice[len("ojtalk:"):]
             path = f"./tts/{guild_id}.wav"
-            sps = name.split("_")
-            chara = sps[0]
+            chara = name.split("_")[0]
             cmd = [
                 "open_jtalk",
                 "-x", "/var/lib/mecab/dic/open-jtalk/naist-jdic",
@@ -366,53 +313,71 @@ class TextToSpeach(commands.Cog):
                 "-r", "1.0",
                 "-ow", path
             ]
-            res = subprocess.Popen(cmd, stdin = subprocess.PIPE)
-            res.stdin.write(text.encode())
-            res.stdin.close()
-            res.wait()
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await proc.communicate(text.encode())
+            return path
 
-            return f"./tts/{guild_id}.wav"
+    # ----- イベント -----
+
+    def _build_voice_state_message(self, member: discord.Member, joined: bool, guild_settings: dict):
+        if guild_settings.get('vc_nickname', True) is True:
+            name = member.display_name
+        else:
+            name = member.name
+
+        action = "接続しました" if joined else "切断しました"
+        return MessageData(
+            content=f"{name}が{action}",
+            author=member,
+            channel=member.guild.system_channel,
+            attachments=[],
+            guild=member.guild
+        )
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
         if message.author.bot:
             return
 
-        else:
-            voice = discord.utils.get(self.bot.voice_clients, guild = message.guild)
-            if voice is None: return
+        voice = discord.utils.get(self.bot.voice_clients, guild=message.guild)
+        if voice is None:
+            return
 
-            cm = ChannelManager()
-            if cm.get_text_id(voice.channel.id) is None or cm.get_text_id(voice.channel.id) != message.channel.id:
-                return
+        text_id = self.cm.get_text_id(voice.channel.id)
+        if text_id is None or text_id != message.channel.id:
+            return
 
-            if message.content == ";" or message.content == "；":
-                voice.stop()
-                return
+        if message.content == ";" or message.content == "；":
+            voice.stop()
+            return
 
-            elif message.content.startswith(";") or message.content.startswith("；") or message.content.lower().startswith(prefix):
-                return
+        if message.content.startswith(";") or message.content.startswith("；") or message.content.lower().startswith(prefix):
+            return
 
-            if str(message.guild.id) not in self.messages: self.messages[str(message.guild.id)] = []
-
-            self.messages[str(message.guild.id)].append(
-                MessageData(
-                    content = message.content,
-                    author = message.author,
-                    channel = message.channel,
-                    attachments = message.attachments,
-                    guild = message.guild
-                )
+        self._enqueue(
+            message.guild,
+            MessageData(
+                content=message.content,
+                author=message.author,
+                channel=message.channel,
+                attachments=message.attachments,
+                guild=message.guild
             )
-
-            await self.tts(message.guild)
+        )
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member, before, after):
-        if member.id == self.bot.user.id: return
+        if member.id == self.bot.user.id:
+            return
 
-        voice = discord.utils.get(self.bot.voice_clients, guild = member.guild)
-        if voice is None or voice.channel is None: return
+        voice = discord.utils.get(self.bot.voice_clients, guild=member.guild)
+        if voice is None or voice.channel is None:
+            return
 
         joined = after.channel is not None and after.channel.id == voice.channel.id and (before.channel is None or before.channel.id != voice.channel.id)
         left = before.channel is not None and before.channel.id == voice.channel.id and (after.channel is None or after.channel.id != voice.channel.id)
@@ -420,19 +385,13 @@ class TextToSpeach(commands.Cog):
         if not joined and not left:
             return
 
-        gm = GuildManager()
-        guild_settings = gm.setting_value(member.guild.id)
-        if guild_settings.get('read_user_join_leave', False) != True:
+        guild_settings = self.gm.setting_value(member.guild.id)
+        if guild_settings.get('read_user_join_leave', False) is not True:
             return
 
         message = self._build_voice_state_message(member, joined, guild_settings)
+        self._enqueue(member.guild, message, front=True)
 
-        while voice.is_playing():
-            await asyncio.sleep(.5)
-
-        voice.stop()
-        self.messages[str(member.guild.id)].insert(0, message)
-        await self.tts(member.guild)
 
 def setup(bot):
     bot.add_cog(TextToSpeach(bot))

@@ -1,66 +1,68 @@
-import requests, json, subprocess, os
+"""話者情報の取得（cogs/users.py 向けの互換ラッパ）。
 
-with open(f"./tts_uri.json", "r") as f:
-    URIS = json.load(f)
-    f.close()
+実体は modules/tts_api.py（非同期HTTP＋キャッシュ）。
+戻り値の形式は従来どおり (status_code, data) を維持する。
+"""
+import os
+import shutil
 
-VOICEVOX_URI = URIS['VOICEVOX']
-COEIROINK_URI = URIS['COEIROINK']
+from modules import tts_api
+
+_ojtalk_cache: tuple[int, dict] | None = None
+
 
 async def voicevox_data():
-    url = f"{VOICEVOX_URI}/speakers"
-    req = requests.get(url = url)
-    return (req.status_code, req.json())
+    try:
+        return (200, await tts_api.voicevox_speakers())
+    except tts_api.TtsApiError as e:
+        return (e.status, {})
+    except Exception:
+        return (503, {})
+
 
 async def get_voicevox_speaker(style_id: int):
-    url = f"{VOICEVOX_URI}/speakers"
-    req = requests.get(url = url)
-    if req.status_code != 200: raise Exception(f"Error: {req.status_code}")
-    else:
-        for chara in req.json():
-            for style in chara['styles']:
-                if style['id'] == int(style_id):
-                    return f"{chara['name']} - {style['name']}"
+    name = await tts_api.voicevox_speaker_name(int(style_id))
+    return name if name is not None else "Unknown"
 
-                else: continue
-        else:
-            return f"Unknown"
 
 async def coeiroink_data():
-    url = f"{COEIROINK_URI}/v1/speakers_path_variant"
-    req = requests.get(url = url)
-    return (req.status_code, req.json())
+    try:
+        return (200, await tts_api.coeiroink_speakers())
+    except tts_api.TtsApiError as e:
+        return (e.status, {})
+    except Exception:
+        return (503, {})
+
 
 async def get_coeiroink_speaker(style_id: int):
-    url = f"{COEIROINK_URI}/v1/speakers_path_variant"
-    req = requests.get(url = url)
-    if req.status_code != 200: raise Exception(f"Error: {req.status_code}")
-    else:
-        for chara in req.json():
-            for style in chara['styles']:
-                if style['styleId'] == int(style_id):
-                    return f"{chara['speakerName']} - {style['styleName']}"
+    name = await tts_api.coeiroink_speaker_name(int(style_id))
+    return name if name is not None else "Unknown"
 
-                else: continue
-        else:
-            return f"Unknown"
 
 async def ojtalk_data():
-    cmd = [
-        "open_jtalk", "-h"
-    ]
-    try:
-        subprocess.Popen(cmd, stdin = subprocess.PIPE, stdout = subprocess.DEVNULL, stderr = subprocess.DEVNULL)
-        data = {}
-        charas = os.listdir(f"/usr/share/hts-voice/")
-        for chara in charas:
-            data[f"{chara}"] = []
-            voices = os.listdir(f"/usr/share/hts-voice/{chara}/")
-            for voice in voices:
+    """Open JTalk の利用可否と話者一覧。結果はキャッシュする。
+
+    以前は呼ばれるたびに open_jtalk プロセスを起動して捨てていた。
+    """
+    global _ojtalk_cache
+    if _ojtalk_cache is not None:
+        return _ojtalk_cache
+
+    if shutil.which("open_jtalk") is None or not os.path.isdir(
+        "/usr/share/hts-voice/"
+    ):
+        _ojtalk_cache = (400, {})
+        return _ojtalk_cache
+
+    data = {}
+    for chara in os.listdir("/usr/share/hts-voice/"):
+        voices = []
+        chara_dir = f"/usr/share/hts-voice/{chara}/"
+        if os.path.isdir(chara_dir):
+            for voice in os.listdir(chara_dir):
                 if voice.endswith(".htsvoice"):
-                    data[f"{chara}"].append(voice)
+                    voices.append(voice)
+        data[chara] = voices
 
-        return (200, data)
-
-    except:
-        return (400, {})
+    _ojtalk_cache = (200, data)
+    return _ojtalk_cache

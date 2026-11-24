@@ -359,13 +359,14 @@ class UserSettings(commands.Cog):
             data = {"voice": f"voicevox:{value}"}
             um.write(interaction.user.id, data)
 
-            _voicevox = await voicevox_data()
-            if _voicevox[0] != 200:
+            try:
+                chara_style = await get_voicevox_speaker(value)
+                if chara_style == "Unknown":
+                    raise Exception("speaker not found")
+                e = discord.Embed(title="音声変更", description=f"音声を **{chara_style}** に変更しました。", color=0x3bd37b)
+            except Exception:
                 e = discord.Embed(title="音声変更", description=f"音声を **{value}** (詳細取得不可) に変更しました。", color=0x33bbdd)
                 e.set_footer(text="※情報は正しく保存されていますが、音声の生成に失敗する可能性があります。")
-            else:
-                chara_style = await get_voicevox_speaker(value)
-                e = discord.Embed(title="音声変更", description=f"音声を **{chara_style}** に変更しました。", color=0x3bd37b)
 
             await interaction.response.edit_message(embed=e, view=None)
 
@@ -471,13 +472,14 @@ class UserSettings(commands.Cog):
             data = {"voice": f"coeiroink:{value}"}
             um.write(interaction.user.id, data)
 
-            _coeiroink = await coeiroink_data()
-            if _coeiroink[0] != 200:
+            try:
+                chara_style = await get_coeiroink_speaker(value)
+                if chara_style == "Unknown":
+                    raise Exception("speaker not found")
+                e = discord.Embed(title="音声変更", description=f"音声を **{chara_style}** に変更しました。", color=0x3bd37b)
+            except Exception:
                 e = discord.Embed(title="音声変更", description=f"音声を **{value}** (詳細取得不可) に変更しました。", color=0x33bbdd)
                 e.set_footer(text="※情報は正しく保存されていますが、音声の生成に失敗する可能性があります。")
-            else:
-                chara_style = await get_coeiroink_speaker(value)
-                e = discord.Embed(title="音声変更", description=f"音声を **{chara_style}** に変更しました。", color=0x3bd37b)
 
             await interaction.response.edit_message(embed=e, view=None)
 
