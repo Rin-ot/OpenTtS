@@ -15,6 +15,7 @@ with open("./tts_uri.json", "r") as f:
 
 VOICEVOX_URI = URIS["VOICEVOX"].rstrip("/")
 COEIROINK_URI = URIS["COEIROINK"].rstrip("/")
+YUKKURI_URI = URIS.get("YUKKURI", "http://127.0.0.1:50121").rstrip("/")
 
 _TIMEOUT = aiohttp.ClientTimeout(total=30, connect=5)
 _SPEAKERS_TTL = 600  # 話者一覧のキャッシュ秒数
@@ -142,6 +143,37 @@ async def coeiroink_synthesize(text: str, style_id: int) -> bytes:
         f"{COEIROINK_URI}/v1/synthesis",
         headers={"Content-Type": "application/json"},
         json=query,
+    ) as resp:
+        body = await resp.read()
+        if resp.status != 200:
+            raise TtsApiError(resp.status, body.decode("utf-8", "replace"))
+        return body
+
+
+# ----- ゆっくり (AquesTalk1) -----
+
+async def yukkuri_voices() -> list:
+    return await _get_speakers("yukkuri", f"{YUKKURI_URI}/v1/voices")
+
+
+async def yukkuri_available() -> bool:
+    data = await _get_json(f"{YUKKURI_URI}/health")
+    return bool(data.get("engine", {}).get("available"))
+
+
+async def yukkuri_speaker_name(voice_id: str) -> str | None:
+    for v in await yukkuri_voices():
+        if v["id"] == voice_id:
+            return v["name"]
+    return None
+
+
+async def yukkuri_synthesize(text: str, voice_id: str) -> bytes:
+    session = _get_session()
+    async with session.post(
+        f"{YUKKURI_URI}/v1/tts",
+        headers={"Content-Type": "application/json"},
+        json={"text": text, "voice": voice_id},
     ) as resp:
         body = await resp.read()
         if resp.status != 200:

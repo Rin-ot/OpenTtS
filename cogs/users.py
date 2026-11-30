@@ -3,7 +3,7 @@ from discord.commands import slash_command
 from discord.ui import View, Button, Select
 import discord
 
-from modules.voice_endpoints import voicevox_data, get_voicevox_speaker, coeiroink_data, get_coeiroink_speaker, ojtalk_data
+from modules.voice_endpoints import voicevox_data, get_voicevox_speaker, coeiroink_data, get_coeiroink_speaker, ojtalk_data, yukkuri_data, get_yukkuri_speaker
 from modules.user import UserManager
 
 um = UserManager()
@@ -20,6 +20,8 @@ class UserSettings(commands.Cog):
                 return f"VOICEVOX: {await get_voicevox_speaker(voice_id.split(':')[1])}"
             elif voice_id.startswith("coeiroink:"):
                 return f"COEIROINK: {await get_coeiroink_speaker(voice_id.split(':')[1])}"
+            elif voice_id.startswith("yukkuri:"):
+                return f"ゆっくり (AquesTalk): {await get_yukkuri_speaker(voice_id.split(':')[1])}"
             elif voice_id.startswith("ojtalk:"):
                 return f"Open JTalk: {voice_id.split(':')[1]}"
         except:
@@ -78,6 +80,23 @@ class UserSettings(commands.Cog):
             e.add_field(
                 name = f"COEIROINKに関するエラー", 
                 value = f"COEIROINKサーバーに接続できなかったため、\n現在使用できません。", 
+                inline = False
+            )
+
+        _yukkuri = await yukkuri_data()
+        if _yukkuri[0] == 200:
+            opt.append(
+                discord.SelectOption(
+                    label = f"ゆっくり (AquesTalk)",
+                    description = f"クレジット: ©アクエスト AquesTalk (評価版)",
+                    value = f"yukkuri"
+                )
+            )
+
+        else:
+            e.add_field(
+                name = f"ゆっくり (AquesTalk) に関するエラー",
+                value = f"ゆっくり音声サーバーに接続できなかったため、\n現在使用できません。",
                 inline = False
             )
 
@@ -211,6 +230,37 @@ class UserSettings(commands.Cog):
                             placeholder = f"キャラクターを選択…", 
                             options = opt, 
                             custom_id = f"select_coeiroink"
+                        )
+                        v.add_item(sel)
+                        await interaction.response.edit_message(view = v)
+
+                elif value == "yukkuri":
+                    _yukkuri = await yukkuri_data()
+                    if _yukkuri[0] != 200:
+                        e = discord.Embed(
+                            title = "エラー",
+                            description = f"ゆっくり音声サーバーとの通信に失敗しました。",
+                            color = 0xfa0909
+                        )
+                        await interaction.response.edit_message(embed = e, view = None)
+                        return
+
+                    else:
+                        v = View()
+                        opt = []
+                        for voice in _yukkuri[1]:
+                            if voice.get("available"):
+                                opt.append(
+                                    discord.SelectOption(
+                                        label = f"{voice['name']}",
+                                        value = f"{voice['id']}"
+                                    )
+                                )
+
+                        sel = Select(
+                            placeholder = f"声を選択…",
+                            options = opt,
+                            custom_id = f"select_yukkuri"
                         )
                         v.add_item(sel)
                         await interaction.response.edit_message(view = v)
@@ -482,6 +532,18 @@ class UserSettings(commands.Cog):
                 e.set_footer(text="※情報は正しく保存されていますが、音声の生成に失敗する可能性があります。")
 
             await interaction.response.edit_message(embed=e, view=None)
+
+        elif interaction.custom_id == "select_yukkuri":
+            value = interaction.data['values'][0]
+            data = {"voice": f"yukkuri:{value}"}
+            um.update(interaction.user.id, data)
+
+            e = discord.Embed(
+                title = "音声変更",
+                description = f"音声を **ゆっくり (AquesTalk): {await get_yukkuri_speaker(value)}** に変更しました。",
+                color = 0x3bd37b
+            )
+            await interaction.response.edit_message(embed = e, view = None)
 
         elif interaction.custom_id == "select_ojtalk":
             _ojtalk = await ojtalk_data()

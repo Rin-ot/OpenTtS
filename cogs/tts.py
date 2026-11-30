@@ -327,6 +327,26 @@ class TextToSpeach(commands.Cog):
             await asyncio.to_thread(_write_bytes, path, data)
             return path
 
+        elif voice.startswith("yukkuri:"):
+            voice_id = voice[len("yukkuri:"):]
+            try:
+                data = await tts_api.yukkuri_synthesize(text, voice_id)
+            except tts_api.TtsApiError as e:
+                embed = discord.Embed(
+                    title="読み上げエラー",
+                    description=f"音声合成中にエラーが発生しました： {e.status}",
+                    color=discord.Color.red()
+                )
+                embed.add_field(name="エラー", value=f"```py\n{e.body}```", inline=False)
+                embed.add_field(name="音声ID", value=f"{voice_id}", inline=False)
+                embed.add_field(name="メッセージ内容", value=f"{text}", inline=False)
+                embed.set_footer(text="Error: YUKKURI (AquesTalk)")
+                return embed
+
+            path = f"./tts/{guild_id}.wav"
+            await asyncio.to_thread(_write_bytes, path, data)
+            return path
+
         elif voice.startswith("ojtalk:"):
             name = voice[len("ojtalk:"):]
             path = f"./tts/{guild_id}.wav"

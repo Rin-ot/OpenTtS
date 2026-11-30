@@ -66,3 +66,20 @@ async def ojtalk_data():
 
     _ojtalk_cache = (200, data)
     return _ojtalk_cache
+
+
+async def yukkuri_data():
+    """ゆっくりエンジンの利用可否と声種一覧。(status, voices) を返す。"""
+    try:
+        if not await tts_api.yukkuri_available():
+            return (503, {})
+        return (200, await tts_api.yukkuri_voices())
+    except tts_api.TtsApiError as e:
+        return (e.status, {})
+    except Exception:
+        return (503, {})
+
+
+async def get_yukkuri_speaker(voice_id: str):
+    name = await tts_api.yukkuri_speaker_name(voice_id)
+    return name if name is not None else "Unknown"
