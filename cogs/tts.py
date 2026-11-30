@@ -30,13 +30,16 @@ class MessageData:
                     author: discord.User,
                     channel: discord.TextChannel,
                     attachments: list,
-                    guild: discord.Guild
+                    guild: discord.Guild,
+                    is_voice_event: bool = False
                 ):
         self.content = content
         self.author = author
         self.channel = channel
         self.attachments = attachments
         self.guild = guild
+        # True のときは入退室通知などのシステム読み上げ（通常メッセージと区別する）
+        self.is_voice_event = is_voice_event
 
 
 class _GuildQueue:
@@ -123,18 +126,22 @@ class TextToSpeach(commands.Cog):
             return
 
         guild_settings = self.gm.setting_value(guild.id)
-        vc_only_user = guild_settings.get("vc_only_user", False)
 
         if message.content == "" and len(message.attachments) == 0:
             return
-        if vc_only_user is True and message.author not in voice.channel.members and type(message) != MessageData:
+        # 「VCのみ読み上げ」（設定キー read_only_vc）: 通常メッセージのみ対象。
+        # 入退室通知（is_voice_event）は対象外にする
+        if (not message.is_voice_event
+                and guild_settings.get("read_only_vc", False) is True
+                and message.author not in voice.channel.members):
             return
 
         self.reading[str(guild.id)] = message
 
         content = await self._clean_content(message, guild_settings)
 
-        if len(message.attachments) != 0 and guild_settings.get('vc_attachments', True) is True:
+        # 「添付ファイル読み上げ」（設定キー read_attachment）
+        if len(message.attachments) != 0 and guild_settings.get("read_attachment", False) is True:
             content = content + "、ファイルが送信されました"
 
         user_voice = self.um.voice_value(message.author.id)
@@ -336,7 +343,8 @@ class TextToSpeach(commands.Cog):
             author=member,
             channel=member.guild.system_channel,
             attachments=[],
-            guild=member.guild
+            guild=member.guild,
+            is_voice_event=True
         )
 
     @commands.Cog.listener()
