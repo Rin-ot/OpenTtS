@@ -1,0 +1,18 @@
+# OpenTtS 常駐用（2026-11-30 screen 手動起動から移行）
+# 起動: docker compose up -d --build
+services:
+  opentts:
+    build: .
+    container_name: opentts
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    environment:
+      - TZ=Asia/Tokyo
+    # TTS エンジン (VOICEVOX 50021 / COEIROINK 50032) は同一ホストの
+    # 127.0.0.1 で待ち受けるため host ネットワークを使う
+    network_mode: host
+    volumes:
+      - .:/app
+      - /usr/share/hts-voice:/usr/share/hts-voice:ro
+      - /var/lib/mecab/dic/open-jtalk:/var/lib/mecab/dic/open-jtalk:ro
