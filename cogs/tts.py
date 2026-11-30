@@ -159,10 +159,28 @@ class TextToSpeach(commands.Cog):
         def _after(error):
             loop.call_soon_threadsafe(done.set)
 
-        voice.play(
-            discord.FFmpegPCMAudio(sound_path, options="-loglevel error"),
-            after=_after,
-        )
+        # キューの外で再生される接続音などと競合すると play() が
+        # "Already playing audio" で落ちてそのメッセージが消えるため、
+        # 再生が空くまで待ってから再生し、競合したら少し待って再試行する
+        for _ in range(300):
+            if not voice.is_playing():
+                break
+            await asyncio.sleep(0.1)
+        else:
+            # 30秒待っても空かない場合は、止まっている再生を止めて続行する
+            voice.stop()
+            await asyncio.sleep(0.3)
+
+        source = discord.FFmpegPCMAudio(sound_path, options="-loglevel error")
+        for attempt in range(5):
+            try:
+                voice.play(source, after=_after)
+                break
+            except discord.ClientException:
+                if attempt == 4:
+                    raise
+                await asyncio.sleep(0.3)
+
         await done.wait()
 
         self.reading[str(guild.id)] = {}

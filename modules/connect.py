@@ -17,5 +17,16 @@ def _ensure_connect_sound():
 
 async def connect_sound(guild_id: int, voice: discord.VoiceClient):
     await asyncio.to_thread(_ensure_connect_sound)
+    # 読み上げ再生中に重ねて play() すると "Already playing audio" で
+    # 例外になるため、少し待って、それでも再生中なら接続音は諦める
+    for _ in range(50):
+        if not voice.is_playing():
+            break
+        await asyncio.sleep(0.1)
+    else:
+        return
     audio = discord.FFmpegPCMAudio(CONNECT_SOUND_PATH, options="-loglevel error")
-    voice.play(audio)
+    try:
+        voice.play(audio)
+    except discord.ClientException:
+        pass
