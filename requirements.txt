@@ -1,4 +1,8 @@
 py-cord[voice]
+# davey 0.2.0 は py-cord 2.8.1 と組み合わせると DAVE セッションが
+# ready にならず、Bot が発話表示でも誰にも聞こえなくなる
+# (Pycord Issue #3442)。動作実績のある 0.1.5 に固定する
+davey==0.1.5
 python-dotenv
 gTTS
 aiohttp
