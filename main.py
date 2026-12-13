@@ -6,6 +6,10 @@ load_dotenv()
 token = os.getenv("TOKEN")
 prefix = os.getenv("PREFIX")
 
+# py-cord 2.8.1 の _remove_ssrc バグ（音声WSのpollerが死ぬ真因）への対処
+from modules.voice_health import patch_remove_ssrc
+patch_remove_ssrc()
+
 class OpenTtS(commands.Bot):
     def __init__(self, command_prefix, **kwargs):
         super().__init__(command_prefix, **kwargs)

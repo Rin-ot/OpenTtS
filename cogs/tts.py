@@ -6,6 +6,7 @@ from gtts import gTTS
 from dotenv import load_dotenv
 
 from modules import tts_api
+from modules.voice_health import VoiceWatchdog, patch_remove_ssrc
 from modules.guild import GuildManager
 from modules.user import UserManager
 from modules.errors import play_error
@@ -83,6 +84,25 @@ class TextToSpeach(commands.Cog):
         self._queues: dict[str, _GuildQueue] = {}
         self._workers: dict[str, asyncio.Task] = {}
         self._dict_cache: dict[str, tuple[float, dict]] = {}
+        patch_remove_ssrc()
+        self._watchdog: VoiceWatchdog | None = None
+        self._watchdog_task: asyncio.Task | None = None
+
+    # ----- 音声WebSocketのウォッチドッグ -----
+
+    async def _watchdog_event(self, title: str, description: str):
+        embed = discord.Embed(
+            title=f"音声ヘルス: {title}",
+            description=description,
+            color=discord.Color.orange(),
+        )
+        await self._report_error(embed)
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        if self._watchdog_task is None or self._watchdog_task.done():
+            self._watchdog = VoiceWatchdog(self.bot, on_event=self._watchdog_event)
+            self._watchdog_task = asyncio.create_task(self._watchdog.run())
 
     # ----- エラー通知 -----
 
@@ -181,7 +201,17 @@ class TextToSpeach(commands.Cog):
                     raise
                 await asyncio.sleep(0.3)
 
-        await done.wait()
+        # after コールバックが来ないまま固まると、そのサーバのキュー全体が
+        # 永久に止まるため、タイムアウトで再生を打ち切って次へ進む
+        try:
+            await asyncio.wait_for(done.wait(), timeout=120)
+        except asyncio.TimeoutError:
+            print(f"[VoiceHealth] playback timeout guild={guild.id}, stopping",
+                  flush=True)
+            try:
+                voice.stop()
+            except Exception:
+                pass
 
         self.reading[str(guild.id)] = {}
 
