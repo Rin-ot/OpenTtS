@@ -165,7 +165,7 @@ class TextToSpeach(commands.Cog):
     EXTERNAL_QUEUE_LIMIT = 10
 
     def enqueue_external(self, guild: discord.Guild, username: str, text: str,
-                         voice: str) -> bool:
+                         voice: str, include_name: bool = True) -> bool:
         voice_client = discord.utils.get(self.bot.voice_clients, guild=guild)
         if voice_client is None or voice_client.channel is None:
             return False
@@ -183,7 +183,7 @@ class TextToSpeach(commands.Cog):
         self._enqueue(
             guild,
             MessageData(
-                content=f"{username}、{text}",
+                content=f"{username}、{text}" if include_name else text,
                 author=author,
                 channel=guild.system_channel,
                 attachments=[],

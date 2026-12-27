@@ -81,6 +81,7 @@ class Hooks(commands.Cog):
                     username=event.username,
                     text=event.text,
                     voice=binding["voice"],
+                    include_name=binding.get("read_name", True),
                 )
         return emit
 
@@ -107,7 +108,8 @@ class Hooks(commands.Cog):
     @option("source", description="ソース", choices=["twitch"])
     @option("target", description="対象 (Twitchチャンネル名)")
     @option("voice", description="読み上げの声 (例: gTTS:0 / voicevox:1)。省略時は gTTS", required=False, default="gTTS:0")
-    async def hook_add(self, ctx, source: str, target: str, voice: str):
+    @option("read_name", description="発言者の名前も読み上げるか。省略時は読み上げる", required=False, default=True)
+    async def hook_add(self, ctx, source: str, target: str, voice: str, read_name: bool):
         # Twitch のログイン名は英小文字・数字・アンダースコア 4〜25 文字。
         # 空白などが混ざった場合は正規化した上で検証し、不正なら弾く
         if source == "twitch" and not re.fullmatch(r"[a-z0-9_]{4,25}", normalize_target(target)):
@@ -122,11 +124,28 @@ class Hooks(commands.Cog):
                 "`yukkuri:<id>` / `ojtalk:<name>` の形式で指定してください。",
                 ephemeral=True)
             return
-        binding = self.manager.add(ctx.guild.id, source, target, voice)
+        binding = self.manager.add(ctx.guild.id, source, target, voice, read_name)
         self._subscribe(binding)
+        name_text = "読み上げる" if read_name else "読み上げない"
         await ctx.respond(
-            f"フックを登録しました: {source} / #{binding['target']} (声: {voice})\n"
+            f"フックを登録しました: {source} / #{binding['target']} (声: {voice}、名前: {name_text})\n"
             "Bot がボイスチャンネルに接続している間、コメントを読み上げます。")
+
+    @hook.command(name="name", description="発言者の名前の読み上げを切り替えます")
+    @option("source", description="ソース", choices=["twitch"])
+    @option("target", description="対象 (Twitchチャンネル名)")
+    @option("enabled", description="名前を読み上げる場合は True、本文だけの場合は False")
+    async def hook_name(self, ctx, source: str, target: str, enabled: bool):
+        target = normalize_target(target)
+        if not self.manager.set_read_name(ctx.guild.id, source, target, enabled):
+            await ctx.respond("そのフックは登録されていません。", ephemeral=True)
+            return
+        # 購読中の binding にも即時反映する
+        subs = self._subscriptions.get((source, target), {})
+        if ctx.guild.id in subs:
+            subs[ctx.guild.id]["read_name"] = enabled
+        name_text = "読み上げる" if enabled else "読み上げない (本文のみ)"
+        await ctx.respond(f"名前の読み上げを切り替えました: {source} / #{target} → {name_text}")
 
     @hook.command(name="remove", description="外部フックの登録を解除します")
     @option("source", description="ソース", choices=["twitch"])
@@ -173,7 +192,8 @@ class Hooks(commands.Cog):
         lines = []
         for b in bindings:
             state = "有効" if b["enabled"] else "無効"
-            lines.append(f"- {b['source']} / #{b['target']} (声: {b['voice']}, {state})")
+            name_state = "名前あり" if b.get("read_name", True) else "名前なし"
+            lines.append(f"- {b['source']} / #{b['target']} (声: {b['voice']}, {state}, {name_state})")
         embed = discord.Embed(
             title="外部フック登録一覧",
             description="\n".join(lines),

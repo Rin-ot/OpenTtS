@@ -40,30 +40,47 @@ class HookManager:
         conn = self._connect()
         conn.execute("""
             CREATE TABLE IF NOT EXISTS hook_bindings (
-                guild_id INTEGER NOT NULL,
-                source   TEXT NOT NULL,
-                target   TEXT NOT NULL,
-                voice    TEXT NOT NULL DEFAULT 'gTTS:0',
-                enabled  INTEGER NOT NULL DEFAULT 1,
+                guild_id  INTEGER NOT NULL,
+                source    TEXT NOT NULL,
+                target    TEXT NOT NULL,
+                voice     TEXT NOT NULL DEFAULT 'gTTS:0',
+                enabled   INTEGER NOT NULL DEFAULT 1,
+                read_name INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY (guild_id, source, target)
             )
         """)
+        # 旧スキーマ (read_name 列が無い) からの移行
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(hook_bindings)")}
+        if "read_name" not in cols:
+            conn.execute(
+                "ALTER TABLE hook_bindings ADD COLUMN read_name INTEGER NOT NULL DEFAULT 1")
         conn.commit()
         conn.close()
 
-    def add(self, guild_id: int, source: str, target: str, voice: str = "gTTS:0") -> dict:
+    def add(self, guild_id: int, source: str, target: str, voice: str = "gTTS:0",
+            read_name: bool = True) -> dict:
         target = normalize_target(target)
         conn = self._connect()
         conn.execute("""
-            INSERT INTO hook_bindings (guild_id, source, target, voice, enabled)
-            VALUES (?, ?, ?, ?, 1)
+            INSERT INTO hook_bindings (guild_id, source, target, voice, enabled, read_name)
+            VALUES (?, ?, ?, ?, 1, ?)
             ON CONFLICT(guild_id, source, target)
-            DO UPDATE SET voice = excluded.voice, enabled = 1
-        """, (guild_id, source, target, voice))
+            DO UPDATE SET voice = excluded.voice, enabled = 1, read_name = excluded.read_name
+        """, (guild_id, source, target, voice, 1 if read_name else 0))
         conn.commit()
         conn.close()
         return {"guild_id": guild_id, "source": source, "target": target,
-                "voice": voice, "enabled": True}
+                "voice": voice, "enabled": True, "read_name": bool(read_name)}
+
+    def set_read_name(self, guild_id: int, source: str, target: str, read_name: bool) -> bool:
+        target = normalize_target(target)
+        conn = self._connect()
+        cur = conn.execute(
+            "UPDATE hook_bindings SET read_name = ? WHERE guild_id = ? AND source = ? AND target = ?",
+            (1 if read_name else 0, guild_id, source, target))
+        conn.commit()
+        conn.close()
+        return cur.rowcount > 0
 
     def remove(self, guild_id: int, source: str, target: str) -> bool:
         target = normalize_target(target)
@@ -88,11 +105,12 @@ class HookManager:
     def _rows(self, where: str, params: tuple) -> list[dict]:
         conn = self._connect()
         rows = conn.execute(
-            f"SELECT guild_id, source, target, voice, enabled FROM hook_bindings {where}",
+            f"SELECT guild_id, source, target, voice, enabled, read_name FROM hook_bindings {where}",
             params).fetchall()
         conn.close()
         return [{"guild_id": r["guild_id"], "source": r["source"], "target": r["target"],
-                 "voice": r["voice"], "enabled": bool(r["enabled"])} for r in rows]
+                 "voice": r["voice"], "enabled": bool(r["enabled"]),
+                 "read_name": bool(r["read_name"])} for r in rows]
 
     def list_for_guild(self, guild_id: int) -> list[dict]:
         return self._rows("WHERE guild_id = ? ORDER BY source, target", (guild_id,))
