@@ -13,6 +13,7 @@ import random
 import ssl
 
 from .base import BaseAdapter, HookEvent
+from .manager import normalize_target
 
 IRC_HOST = "irc.chat.twitch.tv"
 IRC_PORT = 6697  # SSL
@@ -64,7 +65,7 @@ class TwitchIrcAdapter(BaseAdapter):
     source = "twitch"
 
     def __init__(self, target: str, emit):
-        super().__init__(target.lstrip("#").lower(), emit)
+        super().__init__(normalize_target(target), emit)
         self._writer: asyncio.StreamWriter | None = None
 
     async def _send(self, writer: asyncio.StreamWriter, line: str):

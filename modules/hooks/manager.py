@@ -19,7 +19,11 @@ DEFAULT_KNOWN_BOTS = {
 
 
 def normalize_target(target: str) -> str:
-    return target.strip().lstrip("#@").lower()
+    # 先頭の #/@ を除き小文字化する。空白が混入した場合は最初の
+    # トークンだけを対象とする (例: "jasper7se voice" -> "jasper7se")。
+    # 空白を含むチャンネル名は Twitch 等の実サービスには存在しない。
+    parts = target.strip().lstrip("#@").lower().split()
+    return parts[0] if parts else ""
 
 
 class HookManager:

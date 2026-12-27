@@ -5,6 +5,7 @@
 TextToSpeach.enqueue_external 経由 (VC接続中のみ・キュー上限あり)。
 """
 import asyncio
+import re
 
 import discord
 from discord.commands import SlashCommandGroup, option
@@ -107,6 +108,14 @@ class Hooks(commands.Cog):
     @option("target", description="対象 (Twitchチャンネル名)")
     @option("voice", description="読み上げの声 (例: gTTS:0 / voicevox:1)。省略時は gTTS", required=False, default="gTTS:0")
     async def hook_add(self, ctx, source: str, target: str, voice: str):
+        # Twitch のログイン名は英小文字・数字・アンダースコア 4〜25 文字。
+        # 空白などが混ざった場合は正規化した上で検証し、不正なら弾く
+        if source == "twitch" and not re.fullmatch(r"[a-z0-9_]{4,25}", normalize_target(target)):
+            await ctx.respond(
+                "対象チャンネルの形式が不正です。Twitch のチャンネル名 "
+                "(英小文字・数字・アンダースコア、4〜25文字) だけを入力してください。",
+                ephemeral=True)
+            return
         if not _valid_voice(voice):
             await ctx.respond(
                 "声の指定が不正です。`gTTS:0` / `voicevox:<id>` / `coeiroink:<id>` / "
