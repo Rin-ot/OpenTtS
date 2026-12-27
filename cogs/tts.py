@@ -32,7 +32,9 @@ class MessageData:
                     channel: discord.TextChannel,
                     attachments: list,
                     guild: discord.Guild,
-                    is_voice_event: bool = False
+                    is_voice_event: bool = False,
+                    is_external: bool = False,
+                    voice_override: str = None
                 ):
         self.content = content
         self.author = author
@@ -41,6 +43,11 @@ class MessageData:
         self.guild = guild
         # True のときは入退室通知などのシステム読み上げ（通常メッセージと区別する）
         self.is_voice_event = is_voice_event
+        # True のときは外部フック (Twitch 等) からの読み上げ。
+        # author は Discord ユーザーではないため「VCのみ読み上げ」の対象外にし、
+        # 声は voice_override (フック登録時の声) を使う
+        self.is_external = is_external
+        self.voice_override = voice_override
 
 
 class _GuildQueue:
@@ -58,6 +65,13 @@ class _GuildQueue:
         self._items.appendleft(item)
         self._event.set()
 
+    def size(self):
+        return len(self._items)
+
+    def drop_oldest(self):
+        if self._items:
+            self._items.popleft()
+
     async def get(self):
         while True:
             if self._items:
@@ -66,6 +80,20 @@ class _GuildQueue:
             if self._items:
                 continue
             await self._event.wait()
+
+
+class _ExternalAuthor:
+    """外部フック用の疑似 author (Discord ユーザーではない)。
+
+    _process が参照する id / name 系だけを持つ。声は voice_override で
+    決まるため id はダミー (0) でよい。
+    """
+
+    def __init__(self, name: str):
+        self.id = 0
+        self.name = name
+        self.display_name = name
+        self.bot = True
 
 
 def _write_bytes(path: str, data: bytes):
@@ -130,6 +158,42 @@ class TextToSpeach(commands.Cog):
         if worker is None or worker.done():
             self._workers[key] = asyncio.create_task(self._worker(guild))
 
+    # 外部フック (cogs/hooks.py) からの読み上げ投入口。
+    # Bot が VC に接続していないギルドでは何もしない (False)。
+    # キューが上限まで溜まっている場合は古いフック分から落とす
+    # (Discord 側の通常メッセージは落とさない)。
+    EXTERNAL_QUEUE_LIMIT = 10
+
+    def enqueue_external(self, guild: discord.Guild, username: str, text: str,
+                         voice: str) -> bool:
+        voice_client = discord.utils.get(self.bot.voice_clients, guild=guild)
+        if voice_client is None or voice_client.channel is None:
+            return False
+
+        key = str(guild.id)
+        queue = self._queues.get(key)
+        if queue is None:
+            queue = self._queues[key] = _GuildQueue()
+        if queue.size() >= self.EXTERNAL_QUEUE_LIMIT:
+            # 溜まり過ぎている場合は新しいフック分を落とす
+            # (キュー内の Discord メッセージは落とさない)
+            return False
+
+        author = _ExternalAuthor(username)
+        self._enqueue(
+            guild,
+            MessageData(
+                content=f"{username}、{text}",
+                author=author,
+                channel=guild.system_channel,
+                attachments=[],
+                guild=guild,
+                is_external=True,
+                voice_override=voice or "gTTS:0",
+            ),
+        )
+        return True
+
     async def _worker(self, guild: discord.Guild):
         queue = self._queues[str(guild.id)]
         while True:
@@ -152,6 +216,7 @@ class TextToSpeach(commands.Cog):
         # 「VCのみ読み上げ」（設定キー read_only_vc）: 通常メッセージのみ対象。
         # 入退室通知（is_voice_event）は対象外にする
         if (not message.is_voice_event
+                and not message.is_external
                 and guild_settings.get("read_only_vc", False) is True
                 and message.author not in voice.channel.members):
             return
@@ -164,7 +229,7 @@ class TextToSpeach(commands.Cog):
         if len(message.attachments) != 0 and guild_settings.get("read_attachment", False) is True:
             content = content + "、ファイルが送信されました"
 
-        user_voice = self.um.voice_value(message.author.id)
+        user_voice = message.voice_override or self.um.voice_value(message.author.id)
         sound_path = await self.read_text(content, user_voice, guild.id)
 
         if isinstance(sound_path, discord.Embed):
