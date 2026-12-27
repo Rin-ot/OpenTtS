@@ -26,6 +26,27 @@ def _valid_voice(voice: str) -> bool:
     return voice in _VALID_VOICE_EXACT or voice.startswith(_VALID_VOICE_PREFIXES)
 
 
+async def _registered_target_autocomplete(ctx: discord.AutocompleteContext):
+    """登録済みフックの target を補完候補として返す。
+
+    そのギルドの登録だけを対象にし、選択中の source と
+    入力中の文字列で絞り込む (Discord の上限に合わせて最大25件)。
+    """
+    guild_id = ctx.interaction.guild_id if ctx.interaction else None
+    if guild_id is None:
+        return []
+    source = (ctx.options or {}).get("source")
+    value = (ctx.value or "").lower()
+    results = []
+    for binding in HookManager().list_for_guild(guild_id):
+        if source and binding["source"] != source:
+            continue
+        if value and value not in binding["target"]:
+            continue
+        results.append(binding["target"])
+    return results[:25]
+
+
 class Hooks(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -106,7 +127,7 @@ class Hooks(commands.Cog):
 
     @hook.command(name="add", description="外部フックを登録します (例: Twitchチャンネルのコメント読み上げ)")
     @option("source", description="ソース", choices=["twitch"])
-    @option("target", description="対象 (Twitchチャンネル名)")
+    @option("target", description="対象 (Twitchチャンネル名)", autocomplete=_registered_target_autocomplete)
     @option("voice", description="読み上げの声 (例: gTTS:0 / voicevox:1)。省略時は gTTS", required=False, default="gTTS:0")
     @option("read_name", description="発言者の名前も読み上げるか。省略時は読み上げる", required=False, default=True)
     async def hook_add(self, ctx, source: str, target: str, voice: str, read_name: bool):
@@ -133,7 +154,7 @@ class Hooks(commands.Cog):
 
     @hook.command(name="name", description="発言者の名前の読み上げを切り替えます")
     @option("source", description="ソース", choices=["twitch"])
-    @option("target", description="対象 (Twitchチャンネル名)")
+    @option("target", description="対象 (Twitchチャンネル名)", autocomplete=_registered_target_autocomplete)
     @option("enabled", description="名前を読み上げる場合は True、本文だけの場合は False")
     async def hook_name(self, ctx, source: str, target: str, enabled: bool):
         target = normalize_target(target)
@@ -149,7 +170,7 @@ class Hooks(commands.Cog):
 
     @hook.command(name="remove", description="外部フックの登録を解除します")
     @option("source", description="ソース", choices=["twitch"])
-    @option("target", description="対象 (Twitchチャンネル名)")
+    @option("target", description="対象 (Twitchチャンネル名)", autocomplete=_registered_target_autocomplete)
     async def hook_remove(self, ctx, source: str, target: str):
         target = normalize_target(target)
         if self.manager.remove(ctx.guild.id, source, target):
@@ -160,7 +181,7 @@ class Hooks(commands.Cog):
 
     @hook.command(name="on", description="外部フックを有効にします")
     @option("source", description="ソース", choices=["twitch"])
-    @option("target", description="対象 (Twitchチャンネル名)")
+    @option("target", description="対象 (Twitchチャンネル名)", autocomplete=_registered_target_autocomplete)
     async def hook_on(self, ctx, source: str, target: str):
         target = normalize_target(target)
         if not self.manager.set_enabled(ctx.guild.id, source, target, True):
@@ -173,7 +194,7 @@ class Hooks(commands.Cog):
 
     @hook.command(name="off", description="外部フックを無効にします (登録は残ります)")
     @option("source", description="ソース", choices=["twitch"])
-    @option("target", description="対象 (Twitchチャンネル名)")
+    @option("target", description="対象 (Twitchチャンネル名)", autocomplete=_registered_target_autocomplete)
     async def hook_off(self, ctx, source: str, target: str):
         target = normalize_target(target)
         if not self.manager.set_enabled(ctx.guild.id, source, target, False):
