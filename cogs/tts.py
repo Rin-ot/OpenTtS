@@ -96,6 +96,16 @@ class _ExternalAuthor:
         self.bot = True
 
 
+def _has_speakable_text(text: str) -> bool:
+    """読み上げられる文字 (文字・数字) が1つでも含まれるか。
+
+    空・空白のみ・句読点や記号のみ・絵文字のみのテキストは、合成エンジンへ
+    渡すと gTTS の "No text to speak" や VOICEVOX の 400 系エラーになり、
+    エラーチャンネルへ報告だけが飛ぶ。呼び出し側で静かにスキップするための判定。
+    """
+    return any(ch.isalnum() for ch in text)
+
+
 def _write_bytes(path: str, data: bytes):
     with open(path, "wb") as f:
         f.write(data)
@@ -228,6 +238,13 @@ class TextToSpeach(commands.Cog):
         # 「添付ファイル読み上げ」（設定キー read_attachment）
         if len(message.attachments) != 0 and guild_settings.get("read_attachment", False) is True:
             content = content + "、ファイルが送信されました"
+
+        # 整形後に読み上げられる文字が残っていない場合は静かに終了する
+        # (添付のみで read_attachment 無効 / 空白・記号・絵文字のみ等。
+        #  そのまま合成へ渡すと "No text to speak" 等のエラー報告になる)
+        if not _has_speakable_text(content):
+            self.reading[str(guild.id)] = {}
+            return
 
         user_voice = message.voice_override or self.um.voice_value(message.author.id)
         sound_path = await self.read_text(content, user_voice, guild.id)
