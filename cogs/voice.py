@@ -1,5 +1,5 @@
 from discord.ext import commands
-from discord.commands import slash_command
+from discord.commands import slash_command, SlashCommandGroup
 from discord.ui import View, Button
 import discord, os, traceback
 from gtts import gTTS
@@ -10,11 +10,13 @@ load_dotenv()
 # Local Module
 from modules.channels import ChannelManager
 from modules.connect import connect_sound
+from modules.guild import GuildManager
 
 class Voice(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.error_channel = int(os.getenv("ERROR_CHANNEL"))
+        self.gm = GuildManager()
 
     async def vc_connect(self, ctx, value = None, force: bool = False):
         if value is None:
@@ -123,6 +125,91 @@ class Voice(commands.Cog):
                     channel = self.bot.get_channel(self.error_channel)
                     await channel.send(embed = ve) 
                     return
+
+    # ----- 自動接続 -----
+
+    def _auto_connect_setting(self, guild_id: int) -> dict:
+        settings = self.gm.setting_value(guild_id)
+        ac = settings.get("auto_connect")
+        if not isinstance(ac, dict):
+            ac = {"enable": False, "voice_channel": None, "text_channel": None}
+        return ac
+
+    async def try_auto_connect(self, message) -> bool:
+        """自動接続の条件を満たせば接続し、接続できたら True を返す。
+
+        条件: 設定が有効 / Bot が未接続 / 登録テキストチャンネルへの投稿 /
+        投稿者本人が登録ボイスチャンネルにいること (空のVCへ入らないため)。
+        接続処理は既存の vc_connect (message モード) を使う。
+        """
+        if message.guild is None or message.author.bot:
+            return False
+        if discord.utils.get(self.bot.voice_clients, guild=message.guild) is not None:
+            return False
+
+        ac = self._auto_connect_setting(message.guild.id)
+        if ac.get("enable") is not True:
+            return False
+        if message.channel is None or message.channel.id != ac.get("text_channel"):
+            return False
+        author_voice = getattr(message.author, "voice", None)
+        if author_voice is None or author_voice.channel is None:
+            return False
+        if author_voice.channel.id != ac.get("voice_channel"):
+            return False
+
+        await self.vc_connect(message, "message")
+        return discord.utils.get(self.bot.voice_clients, guild=message.guild) is not None
+
+    autoconnect = SlashCommandGroup(
+        "autoconnect",
+        "自動接続の設定 (登録したテキストチャンネルへの投稿で自動でボイスチャンネルに接続)",
+    )
+
+    @autoconnect.command(name="on", description="自動接続を有効にします (実行したテキストチャンネルと、今いるボイスチャンネルを登録)")
+    async def autoconnect_on(self, ctx):
+        if ctx.author.voice is None or ctx.author.voice.channel is None:
+            e = discord.Embed(
+                title="エラー",
+                description="ボイスチャンネルに接続してから実行してください。",
+                color=0xfa0909,
+            )
+            await ctx.respond(embed=e, ephemeral=True)
+            return
+
+        settings = self.gm.setting_value(ctx.guild.id)
+        settings["auto_connect"] = {
+            "enable": True,
+            "voice_channel": ctx.author.voice.channel.id,
+            "text_channel": ctx.channel.id,
+        }
+        self.gm.write(ctx.guild.id, settings)
+
+        e = discord.Embed(
+            title="自動接続: 有効",
+            description=(
+                f"テキストチャンネル: {ctx.channel.mention}\n"
+                f"ボイスチャンネル: {ctx.author.voice.channel.mention}\n"
+                "このテキストチャンネルへの投稿で、投稿者が上のボイスチャンネルにいる場合に自動で接続します。"
+            ),
+            color=0x3bd37b,
+        )
+        await ctx.respond(embed=e)
+
+    @autoconnect.command(name="off", description="自動接続を無効にします")
+    async def autoconnect_off(self, ctx):
+        settings = self.gm.setting_value(ctx.guild.id)
+        ac = self._auto_connect_setting(ctx.guild.id)
+        ac["enable"] = False
+        settings["auto_connect"] = ac
+        self.gm.write(ctx.guild.id, settings)
+
+        e = discord.Embed(
+            title="自動接続: 無効",
+            description="自動接続を無効にしました。登録したチャンネルのペアは保持されます。",
+            color=0x3bd37b,
+        )
+        await ctx.respond(embed=e)
 
     async def vc_disconnect(self, ctx):
         voice = discord.utils.get(self.bot.voice_clients, guild = ctx.guild)

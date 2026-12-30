@@ -504,7 +504,14 @@ class TextToSpeach(commands.Cog):
 
         voice = discord.utils.get(self.bot.voice_clients, guild=message.guild)
         if voice is None:
-            return
+            # 自動接続が有効なサーバーでは、登録チャンネルへの投稿で
+            # 接続を試み、成功したらこのメッセージから読み上げる
+            voice_cog = self.bot.get_cog("Voice")
+            if voice_cog is not None:
+                await voice_cog.try_auto_connect(message)
+            voice = discord.utils.get(self.bot.voice_clients, guild=message.guild)
+            if voice is None:
+                return
 
         text_id = self.cm.get_text_id(voice.channel.id)
         if text_id is None or text_id != message.channel.id:

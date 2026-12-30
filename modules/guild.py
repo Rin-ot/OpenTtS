@@ -82,7 +82,7 @@ class GuildManager():
                     value_text += f"ボイスチャンネルにいるユーザーのみ読み上げる: {bool_readable(settings[key])}\n"
                 case "auto_connect":
                     if settings[key]['enable']:
-                        value_text += f"自動接続: {bool_readable(settings[key]['enable'])}\n- 接続チャンネル: {settings[key]['text_channel']} -> {settings[key]['voice_channel']}\n"
+                        value_text += f"自動接続: {bool_readable(settings[key]['enable'])}\n- 接続チャンネル: <#{settings[key]['text_channel']}> -> <#{settings[key]['voice_channel']}>\n"
                     else:
                         value_text += f"自動接続: {bool_readable(settings[key]['enable'])}"
                 case _:
